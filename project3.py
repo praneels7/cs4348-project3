@@ -1,8 +1,10 @@
 import argparse
+import csv
 import os
 import struct
 import sys
 from bisect import bisect_left
+
 
 BLOCK_SIZE = 512
 MAGIC = b"4348PRJ3"
@@ -14,11 +16,24 @@ MAX_CHILDREN = 2 * MIN_DEGREE
 NODE = struct.Struct(">61Q")
 
 
+class Node:
+    def __init__(self, block_id, parent_id=0):
+        self.block_id = block_id
+        self.parent_id = parent_id
+        self.keys = []
+        self.values = []
+        self.children = [0] * MAX_CHILDREN
+
+    @property
+    def is_leaf(self):
+        return all(child_id == 0 for child_id in self.children)
+
+
 def create_index(filename):
     header = HEADER.pack(MAGIC, 0, 1)
     block = header.ljust(BLOCK_SIZE, b"\0")
 
-    # Exclusive creation protects an existing file from being overwritten.
+    # Exclusive creation protects an existing file.
     with open(filename, "xb") as index_file:
         index_file.write(block)
 
@@ -50,18 +65,6 @@ def read_header(index_file):
         raise ValueError("Invalid index file: empty tree has node blocks.")
 
     return root_id, next_block_id
-
-class Node:
-    def __init__(self, block_id, parent_id=0):
-        self.block_id = block_id
-        self.parent_id = parent_id
-        self.keys = []
-        self.values = []
-        self.children = [0] * MAX_CHILDREN
-
-    @property
-    def is_leaf(self):
-        return all(child_id == 0 for child_id in self.children)
 
 
 def write_header(index_file, root_id, next_block_id):
@@ -126,13 +129,20 @@ def read_node(index_file, block_id):
     node.children = list(fields[41:61])
     return node
 
+
 def unsigned_integer(text):
     if not text.isascii() or not text.isdecimal():
         raise argparse.ArgumentTypeError(
             "Expected an unsigned decimal integer."
         )
 
-    number = int(text)
+    try:
+        number = int(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "Integer must be between 0 and 18446744073709551615."
+        ) from error
+
     if number > 2**64 - 1:
         raise argparse.ArgumentTypeError(
             "Integer must be between 0 and 18446744073709551615."
@@ -155,6 +165,7 @@ def search_tree(index_file, root_id, key):
         del node
 
     return None
+
 
 def split_child(index_file, parent_id, position, next_block_id):
     parent = read_node(index_file, parent_id)
@@ -193,7 +204,7 @@ def split_child(index_file, parent_id, position, next_block_id):
 
     right_id = right.block_id
 
-    # Release all three nodes before loading any moved child.
+    # Release these nodes before reading any moved child.
     del parent, left, right
 
     for child_id in moved_children:
@@ -204,6 +215,7 @@ def split_child(index_file, parent_id, position, next_block_id):
             del child
 
     return next_block_id + 1
+
 
 def insert_index(filename, key, value):
     with open(filename, "r+b") as index_file:
@@ -285,7 +297,91 @@ def search_index(filename, key):
         raise ValueError(f"Key {key} was not found.")
 
     print(f"{key},{value}")
-    
+
+
+def iter_pairs(index_file, root_id):
+    # Store traversal positions without retaining node objects.
+    stack = []
+    block_id = root_id
+
+    while block_id != 0 or stack:
+        while block_id != 0:
+            node = read_node(index_file, block_id)
+            stack.append((block_id, 0))
+            block_id = node.children[0]
+            del node
+
+        block_id, position = stack.pop()
+        node = read_node(index_file, block_id)
+
+        if position < len(node.keys):
+            key = node.keys[position]
+            value = node.values[position]
+            next_child = node.children[position + 1]
+            stack.append((block_id, position + 1))
+            del node
+
+            yield key, value
+            block_id = next_child
+        else:
+            del node
+            block_id = 0
+
+
+def print_index(filename):
+    with open(filename, "rb") as index_file:
+        root_id, _ = read_header(index_file)
+        for key, value in iter_pairs(index_file, root_id):
+            print(f"{key},{value}")
+
+
+def extract_index(filename, output_filename):
+    with open(filename, "rb") as index_file:
+        root_id, _ = read_header(index_file)
+
+        # Exclusive creation protects an existing output file.
+        with open(output_filename, "x", newline="") as output_file:
+            writer = csv.writer(output_file)
+            for key, value in iter_pairs(index_file, root_id):
+                writer.writerow((key, value))
+
+    print(f"Extracted index to: {output_filename}")
+
+
+def load_index(filename, input_filename):
+    with open(filename, "rb") as index_file:
+        read_header(index_file)
+
+    count = 0
+    with open(input_filename, "r", newline="") as input_file:
+        reader = csv.reader(input_file, strict=True)
+
+        for row in reader:
+            if len(row) != 2:
+                raise ValueError(
+                    f"CSV line {reader.line_num}: expected two fields."
+                )
+
+            try:
+                key = unsigned_integer(row[0].strip())
+                value = unsigned_integer(row[1].strip())
+            except argparse.ArgumentTypeError as error:
+                raise ValueError(
+                    f"CSV line {reader.line_num}: {error}"
+                ) from error
+
+            try:
+                insert_index(filename, key, value)
+            except ValueError as error:
+                raise ValueError(
+                    f"CSV line {reader.line_num}: {error}"
+                ) from error
+
+            count += 1
+
+    print(f"Loaded {count} pairs.")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Create and manage a disk-based B-tree index."
@@ -304,6 +400,17 @@ def main():
     search_parser.add_argument("filename")
     search_parser.add_argument("key", type=unsigned_integer)
 
+    load_parser = commands.add_parser("load")
+    load_parser.add_argument("filename")
+    load_parser.add_argument("input_filename")
+
+    print_parser = commands.add_parser("print")
+    print_parser.add_argument("filename")
+
+    extract_parser = commands.add_parser("extract")
+    extract_parser.add_argument("filename")
+    extract_parser.add_argument("output_filename")
+
     args = parser.parse_args()
 
     try:
@@ -313,7 +420,13 @@ def main():
             insert_index(args.filename, args.key, args.value)
         elif args.command == "search":
             search_index(args.filename, args.key)
-    except (OSError, ValueError, struct.error) as error:
+        elif args.command == "load":
+            load_index(args.filename, args.input_filename)
+        elif args.command == "print":
+            print_index(args.filename)
+        elif args.command == "extract":
+            extract_index(args.filename, args.output_filename)
+    except (OSError, ValueError, struct.error, csv.Error) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 

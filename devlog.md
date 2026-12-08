@@ -91,3 +91,27 @@ The final test passed with 1,000 shuffled keys. It verified every
 stored value, parent pointers, key ordering, node occupancy, equal
 leaf depth, and that all allocated nodes were reachable. It also
 confirmed that rejecting a duplicate key preserved the file.
+
+## Session 5 — CSV loading and index output
+
+### Plan
+
+I’ll add load, print, and extract commands. I’ll traverse the B-tree
+in key order while keeping only one node loaded during traversal.
+I’ll test a CSV round trip and confirm that extract protects an
+existing output file.
+
+### Reflection
+
+I implemented load, print, and extract. The traversal prints pairs
+in sorted key order and stores only block IDs and positions on its
+stack, releasing each node before reading another.
+
+I tested all six commands through separate program runs. Loading
+500 shuffled pairs produced the expected sorted output. Extracting
+and reloading those pairs into a second index preserved every pair,
+and searches returned the expected values.
+
+The tests also confirmed that extract preserves an existing output
+file. Duplicate keys, invalid integers, missing CSV files, malformed
+CSV rows, and incomplete index files returned errors. All tests passed.

@@ -41,3 +41,24 @@ The test preserved the keys and values after writing and reading,
 including zero and the maximum unsigned 64-bit integer. A full
 19-key node also passed. The file contained a header and one node,
 giving a total size of 1,024 bytes.
+
+## Session 3 — Initial insertion and search
+
+### Plan
+
+I’ll add insert and search commands using the node storage functions.
+I’ll create the root on the first insertion, keep keys and values
+sorted together, and test persistence across separate command runs.
+I’ll handle a full leaf before implementing node splits.
+
+### Reflection
+
+I added insert and search commands. The first insertion creates the
+root node, and later insertions keep keys and their values sorted
+together. Search finds the correct position within a node and can
+follow child pointers.
+
+I tested 19 pairs using separate program runs and retrieved every
+value successfully. Duplicate keys, negative integers, oversized
+integers, missing keys, and insertion into a full leaf returned
+errors without changing the file. Node splitting is the next step.

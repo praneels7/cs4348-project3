@@ -2,7 +2,7 @@ import argparse
 import os
 import struct
 import sys
-
+from bisect import bisect_left
 
 BLOCK_SIZE = 512
 MAGIC = b"4348PRJ3"
@@ -124,6 +124,81 @@ def read_node(index_file, block_id):
     node.children = list(fields[41:61])
     return node
 
+def unsigned_integer(text):
+    if not text.isascii() or not text.isdecimal():
+        raise argparse.ArgumentTypeError(
+            "Expected an unsigned decimal integer."
+        )
+
+    number = int(text)
+    if number > 2**64 - 1:
+        raise argparse.ArgumentTypeError(
+            "Integer must be between 0 and 18446744073709551615."
+        )
+
+    return number
+
+
+def search_tree(index_file, root_id, key):
+    block_id = root_id
+
+    while block_id != 0:
+        node = read_node(index_file, block_id)
+        position = bisect_left(node.keys, key)
+
+        if position < len(node.keys) and node.keys[position] == key:
+            return node.values[position]
+
+        block_id = node.children[position]
+        del node
+
+    return None
+
+
+def insert_index(filename, key, value):
+    with open(filename, "r+b") as index_file:
+        root_id, next_block_id = read_header(index_file)
+
+        if root_id == 0:
+            node = Node(next_block_id)
+            node.keys = [key]
+            node.values = [value]
+
+            write_node(index_file, node)
+            write_header(index_file, node.block_id, next_block_id + 1)
+        else:
+            node = read_node(index_file, root_id)
+            if not node.is_leaf:
+                raise ValueError(
+                    "Internal-node insertion is not implemented yet."
+                )
+
+            position = bisect_left(node.keys, key)
+            if position < len(node.keys) and node.keys[position] == key:
+                raise ValueError(f"Key {key} already exists.")
+
+            if len(node.keys) == MAX_KEYS:
+                raise ValueError(
+                    "The root is full. Node splitting is the next milestone."
+                )
+
+            node.keys.insert(position, key)
+            node.values.insert(position, value)
+            write_node(index_file, node)
+
+    print(f"Inserted {key},{value}")
+
+
+def search_index(filename, key):
+    with open(filename, "rb") as index_file:
+        root_id, _ = read_header(index_file)
+        value = search_tree(index_file, root_id, key)
+
+    if value is None:
+        raise ValueError(f"Key {key} was not found.")
+
+    print(f"{key},{value}")
+    
 def main():
     parser = argparse.ArgumentParser(
         description="Create and manage a disk-based B-tree index."
@@ -133,12 +208,25 @@ def main():
     create_parser = commands.add_parser("create")
     create_parser.add_argument("filename")
 
+    insert_parser = commands.add_parser("insert")
+    insert_parser.add_argument("filename")
+    insert_parser.add_argument("key", type=unsigned_integer)
+    insert_parser.add_argument("value", type=unsigned_integer)
+
+    search_parser = commands.add_parser("search")
+    search_parser.add_argument("filename")
+    search_parser.add_argument("key", type=unsigned_integer)
+
     args = parser.parse_args()
 
     try:
         if args.command == "create":
             create_index(args.filename)
-    except (OSError, ValueError) as error:
+        elif args.command == "insert":
+            insert_index(args.filename, args.key, args.value)
+        elif args.command == "search":
+            search_index(args.filename, args.key)
+    except (OSError, ValueError, struct.error) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 

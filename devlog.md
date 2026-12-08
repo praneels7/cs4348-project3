@@ -21,3 +21,23 @@ I ran a temporary-file test that checked the header contents and
 file size. Creating the same file again returned an error and
 preserved its contents. The header reader also rejected an
 incomplete file. All checks passed.
+
+## Session 2 — B-tree node storage
+
+### Plan
+
+I’ll implement reading and writing individual B-tree nodes using the
+required binary layout. I’ll test that a node occupies one 512-byte
+block and that its IDs, keys, values, and child pointers are preserved.
+
+### Reflection
+
+I implemented the Node class and functions to read and write node
+blocks. Each node stores its block ID, parent ID, key count,
+19 key slots, 19 value slots, and 20 child pointers. I padded the
+488-byte node data to fill one 512-byte block.
+
+The test preserved the keys and values after writing and reading,
+including zero and the maximum unsigned 64-bit integer. A full
+19-key node also passed. The file contained a header and one node,
+giving a total size of 1,024 bytes.

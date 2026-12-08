@@ -68,6 +68,7 @@ def write_header(index_file, root_id, next_block_id):
     block = HEADER.pack(MAGIC, root_id, next_block_id)
     index_file.seek(0)
     index_file.write(block.ljust(BLOCK_SIZE, b"\0"))
+    index_file.flush()
 
 
 def write_node(index_file, node):
@@ -97,6 +98,7 @@ def write_node(index_file, node):
 
     index_file.seek(node.block_id * BLOCK_SIZE)
     index_file.write(block.ljust(BLOCK_SIZE, b"\0"))
+    index_file.flush()
 
 
 def read_node(index_file, block_id):
@@ -154,10 +156,61 @@ def search_tree(index_file, root_id, key):
 
     return None
 
+def split_child(index_file, parent_id, position, next_block_id):
+    parent = read_node(index_file, parent_id)
+    left = read_node(index_file, parent.children[position])
+
+    if len(parent.keys) >= MAX_KEYS or len(left.keys) != MAX_KEYS:
+        raise ValueError("Invalid node sizes for splitting.")
+
+    right = Node(next_block_id, parent_id)
+    middle = MIN_DEGREE - 1
+
+    promoted_key = left.keys[middle]
+    promoted_value = left.values[middle]
+
+    right.keys = left.keys[middle + 1:]
+    right.values = left.values[middle + 1:]
+    left.keys = left.keys[:middle]
+    left.values = left.values[:middle]
+
+    moved_children = []
+    if not left.is_leaf:
+        moved_children = left.children[MIN_DEGREE:]
+        right.children = moved_children + [0] * MIN_DEGREE
+        left.children = left.children[:MIN_DEGREE] + [0] * MIN_DEGREE
+
+    left.parent_id = parent_id
+    parent.keys.insert(position, promoted_key)
+    parent.values.insert(position, promoted_value)
+
+    parent.children.insert(position + 1, right.block_id)
+    parent.children.pop()
+
+    write_node(index_file, left)
+    write_node(index_file, right)
+    write_node(index_file, parent)
+
+    right_id = right.block_id
+
+    # Release all three nodes before loading any moved child.
+    del parent, left, right
+
+    for child_id in moved_children:
+        if child_id != 0:
+            child = read_node(index_file, child_id)
+            child.parent_id = right_id
+            write_node(index_file, child)
+            del child
+
+    return next_block_id + 1
 
 def insert_index(filename, key, value):
     with open(filename, "r+b") as index_file:
         root_id, next_block_id = read_header(index_file)
+
+        if search_tree(index_file, root_id, key) is not None:
+            raise ValueError(f"Key {key} already exists.")
 
         if root_id == 0:
             node = Node(next_block_id)
@@ -166,25 +219,59 @@ def insert_index(filename, key, value):
 
             write_node(index_file, node)
             write_header(index_file, node.block_id, next_block_id + 1)
-        else:
-            node = read_node(index_file, root_id)
-            if not node.is_leaf:
-                raise ValueError(
-                    "Internal-node insertion is not implemented yet."
-                )
+            print(f"Inserted {key},{value}")
+            return
 
+        node = read_node(index_file, root_id)
+        root_is_full = len(node.keys) == MAX_KEYS
+        del node
+
+        if root_is_full:
+            new_root = Node(next_block_id)
+            new_root.children[0] = root_id
+            write_node(index_file, new_root)
+
+            root_id = new_root.block_id
+            next_block_id += 1
+            del new_root
+
+            next_block_id = split_child(
+                index_file, root_id, 0, next_block_id
+            )
+            write_header(index_file, root_id, next_block_id)
+
+        block_id = root_id
+
+        while True:
+            node = read_node(index_file, block_id)
             position = bisect_left(node.keys, key)
-            if position < len(node.keys) and node.keys[position] == key:
-                raise ValueError(f"Key {key} already exists.")
 
-            if len(node.keys) == MAX_KEYS:
-                raise ValueError(
-                    "The root is full. Node splitting is the next milestone."
+            if node.is_leaf:
+                node.keys.insert(position, key)
+                node.values.insert(position, value)
+                write_node(index_file, node)
+                break
+
+            child_id = node.children[position]
+            del node
+
+            child = read_node(index_file, child_id)
+            child_is_full = len(child.keys) == MAX_KEYS
+            del child
+
+            if child_is_full:
+                next_block_id = split_child(
+                    index_file, block_id, position, next_block_id
                 )
+                write_header(index_file, root_id, next_block_id)
 
-            node.keys.insert(position, key)
-            node.values.insert(position, value)
-            write_node(index_file, node)
+                node = read_node(index_file, block_id)
+                if key > node.keys[position]:
+                    position += 1
+                child_id = node.children[position]
+                del node
+
+            block_id = child_id
 
     print(f"Inserted {key},{value}")
 

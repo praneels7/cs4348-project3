@@ -62,3 +62,32 @@ I tested 19 pairs using separate program runs and retrieved every
 value successfully. Duplicate keys, negative integers, oversized
 integers, missing keys, and insertion into a full leaf returned
 errors without changing the file. Node splitting is the next step.
+
+## Session 4 — B-tree node splitting
+
+### Plan
+
+I’ll replace leaf-only insertion with insertion that splits full
+nodes before descending. I’ll handle root splits and update parent
+IDs when internal nodes split. I’ll test a larger tree and verify
+that searches still work after reopening the file.
+
+### Reflection
+
+I implemented root and child splits so the B-tree can grow beyond
+19 pairs. A split promotes the middle key and value into the parent,
+leaves nine pairs on each side, and updates the parent IDs of moved
+children. I release node objects before loading moved children to
+stay within the three-node memory limit.
+
+The first test failed because buffered writes caused the file-size
+check to reject a newly written root block. I added flush calls
+after writing nodes and headers. While applying the fix, I placed
+a write before the block variable was defined, which caused an
+UnboundLocalError. I corrected the function so it packs the block
+before writing and flushing it.
+
+The final test passed with 1,000 shuffled keys. It verified every
+stored value, parent pointers, key ordering, node occupancy, equal
+leaf depth, and that all allocated nodes were reachable. It also
+confirmed that rejecting a duplicate key preserved the file.
